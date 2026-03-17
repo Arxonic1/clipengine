@@ -1,9 +1,5 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { access } from "fs/promises";
-import path from "path";
-
-const UPLOAD_DIR = process.env.UPLOAD_DIR || "/tmp/clipengine-uploads";
 
 // POST /api/projects/:id/upload — confirm upload completed, mark as ready for worker
 export async function POST(
@@ -42,13 +38,17 @@ export async function POST(
     );
   }
 
-  // Verify the file actually exists on local disk
-  const fullPath = path.join(UPLOAD_DIR, project.source_storage_path);
-  try {
-    await access(fullPath);
-  } catch {
+  // Verify the file exists in Supabase Storage
+  const { data: fileList, error: listError } = await supabase.storage
+    .from("videos")
+    .list(project.source_storage_path.split("/").slice(0, -1).join("/"));
+
+  const filename = project.source_storage_path.split("/").pop();
+  const fileExists = fileList?.some((f: { name: string }) => f.name === filename);
+
+  if (listError || !fileExists) {
     return NextResponse.json(
-      { error: "Upload not found on disk" },
+      { error: "Upload not found in storage" },
       { status: 400 }
     );
   }

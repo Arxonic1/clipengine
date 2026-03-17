@@ -85,9 +85,6 @@ export async function POST(request: NextRequest) {
   const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, "_");
   const storagePath = `${user.id}/${crypto.randomUUID()}/source/${safeName}`;
 
-  const validClipLengths = ["short", "medium", "long", "auto"];
-  const validCaptionStyles = ["default", "bold_white", "neon", "minimal", "none"];
-
   const { data: project, error } = await supabase
     .from("projects")
     .insert({
@@ -96,8 +93,6 @@ export async function POST(request: NextRequest) {
       status: "pending",
       source_filename: filename,
       source_storage_path: storagePath,
-      clip_length: validClipLengths.includes(clip_length || "") ? clip_length : "auto",
-      caption_style: validCaptionStyles.includes(caption_style || "") ? caption_style : "default",
     })
     .select()
     .single();

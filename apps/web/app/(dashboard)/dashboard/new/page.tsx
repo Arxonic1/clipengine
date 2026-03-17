@@ -189,42 +189,40 @@ export default function NewProjectPage() {
     file: File,
     onProgress: (pct: number) => void
   ): Promise<void> {
-    // Get the current session token for auth
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session?.access_token) {
-      throw new Error("Not authenticated");
+    // 1. Get a signed upload URL from our API (small JSON request, no body limit issue)
+    onProgress(5);
+    const signRes = await fetch("/api/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ storage_path: storagePath }),
+    });
+
+    if (!signRes.ok) {
+      const data = await signRes.json().catch(() => ({}));
+      throw new Error(data.error || "Failed to get upload URL");
     }
 
-    return new Promise((resolve, reject) => {
+    const { signed_url, token } = await signRes.json();
+
+    // 2. Upload directly to Supabase Storage using the signed URL (no CORS, no size limit)
+    onProgress(10);
+    await new Promise<void>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-
-      xhr.upload.addEventListener("progress", (e) => {
+      xhr.open("PUT", signed_url);
+      xhr.setRequestHeader("x-upsert", "false");
+      xhr.upload.onprogress = (e) => {
         if (e.lengthComputable) {
-          onProgress((e.loaded / e.total) * 100);
+          onProgress(10 + Math.round((e.loaded / e.total) * 90));
         }
-      });
-
-      xhr.addEventListener("load", () => {
+      };
+      xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 300) {
-          onProgress(100);
           resolve();
         } else {
-          let msg = "Upload failed";
-          try {
-            const data = JSON.parse(xhr.responseText);
-            msg = data.error || msg;
-          } catch {}
-          reject(new Error(msg));
+          reject(new Error(`Upload failed (${xhr.status})`));
         }
-      });
-
-      xhr.addEventListener("error", () => reject(new Error("Upload failed — network error")));
-      xhr.addEventListener("abort", () => reject(new Error("Upload cancelled")));
-
-      // Send raw file body to standalone upload server on port 3001
-      xhr.open("POST", "http://localhost:3001/upload");
-      xhr.setRequestHeader("Authorization", `Bearer ${session.access_token}`);
-      xhr.setRequestHeader("X-Storage-Path", storagePath);
+      };
+      xhr.onerror = () => reject(new Error("Upload failed — network error"));
       xhr.send(file);
     });
   }

@@ -58,9 +58,6 @@ export async function POST(request: NextRequest) {
     // Create directory
     await mkdir(path.dirname(fullPath), { recursive: true });
 
-    const validClipLengths = ["short", "medium", "long", "auto"];
-    const validCaptionStyles = ["default", "bold_white", "neon", "minimal", "none"];
-
     // Create the project in DB
     const { data: project, error: dbError } = await supabase
       .from("projects")
@@ -70,8 +67,6 @@ export async function POST(request: NextRequest) {
         status: "pending",
         source_filename: filename,
         source_storage_path: storagePath,
-        clip_length: validClipLengths.includes(clip_length || "") ? clip_length : "auto",
-        caption_style: validCaptionStyles.includes(caption_style || "") ? caption_style : "default",
       })
       .select()
       .single();
