@@ -1,8 +1,7 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
 import { UploadZone } from "@/components/upload-zone";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,9 +21,9 @@ import {
 } from "@/lib/constants";
 
 const CLIP_LENGTH_OPTIONS = [
-  { value: "short", label: "Short (15–30s)", description: "TikTok, Reels" },
-  { value: "medium", label: "Medium (30–60s)", description: "YouTube Shorts" },
-  { value: "long", label: "Long (60–90s)", description: "In-depth clips" },
+  { value: "short", label: "Short (15\u201330s)", description: "TikTok, Reels" },
+  { value: "medium", label: "Medium (30\u201360s)", description: "YouTube Shorts" },
+  { value: "long", label: "Long (60\u201390s)", description: "In-depth clips" },
   { value: "auto", label: "Auto", description: "AI decides best length" },
 ];
 
@@ -47,9 +46,7 @@ export default function NewProjectPage() {
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState<string>("");
-  const abortRef = useRef<AbortController | null>(null);
   const router = useRouter();
-  const supabase = createClient();
 
   function handleFileSelect(selectedFile: File) {
     setError(null);
@@ -99,7 +96,7 @@ export default function NewProjectPage() {
         throw new Error(data.error || "Failed to import video");
       }
 
-      setStage("Download started — redirecting...");
+      setStage("Download started \u2014 redirecting...");
       router.push(`/projects/${data.project.id}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Something went wrong";
@@ -141,7 +138,7 @@ export default function NewProjectPage() {
       const { project, storage_path } = await res.json();
       projectId = project.id;
 
-      // 2. Upload file to local disk via upload server with XHR for progress
+      // 2. Upload file to local server with XHR for progress
       setStage("Uploading video...");
       setProgress(5);
 
@@ -189,30 +186,17 @@ export default function NewProjectPage() {
     file: File,
     onProgress: (pct: number) => void
   ): Promise<void> {
-    // 1. Get a signed upload URL from our API (small JSON request, no body limit issue)
-    onProgress(5);
-    const signRes = await fetch("/api/upload", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ storage_path: storagePath }),
-    });
+    // Upload directly to our local API endpoint
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("storage_path", storagePath);
 
-    if (!signRes.ok) {
-      const data = await signRes.json().catch(() => ({}));
-      throw new Error(data.error || "Failed to get upload URL");
-    }
-
-    const { signed_url, token } = await signRes.json();
-
-    // 2. Upload directly to Supabase Storage using the signed URL (no CORS, no size limit)
-    onProgress(10);
     await new Promise<void>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("PUT", signed_url);
-      xhr.setRequestHeader("x-upsert", "false");
+      xhr.open("POST", "/api/upload");
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable) {
-          onProgress(10 + Math.round((e.loaded / e.total) * 90));
+          onProgress(Math.round((e.loaded / e.total) * 100));
         }
       };
       xhr.onload = () => {
@@ -222,8 +206,8 @@ export default function NewProjectPage() {
           reject(new Error(`Upload failed (${xhr.status})`));
         }
       };
-      xhr.onerror = () => reject(new Error("Upload failed — network error"));
-      xhr.send(file);
+      xhr.onerror = () => reject(new Error("Upload failed \u2014 network error"));
+      xhr.send(formData);
     });
   }
 

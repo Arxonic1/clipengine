@@ -2,7 +2,7 @@
 
 Strategy:
 1. Sample frames at regular intervals
-2. Detect ALL faces per frame using MediaPipe FaceMesh (preferred) or FaceDetection
+2. Detect ALL faces per frame using MediaPipe FaceLandmarker (Tasks API)
 3. Track mouth/lip movement across frames to identify the active speaker
 4. Crop to the speaker's position; fall back to center crop if detection fails
 5. FFmpeg crop + scale to 1080x1920
@@ -18,17 +18,22 @@ from config import config
 
 logger = logging.getLogger(__name__)
 
+# Check MediaPipe availability (Tasks API — 0.10.x+)
+_HAS_MEDIAPIPE = False
+_HAS_FACE_LANDMARKER = False
 try:
     import mediapipe as mp
     import cv2
+    import numpy as np
     _HAS_MEDIAPIPE = True
-except ImportError:
-    _HAS_MEDIAPIPE = False
+    # Verify the Tasks API is available
+    _fl_class = mp.tasks.vision.FaceLandmarker
+    _HAS_FACE_LANDMARKER = True
+except (ImportError, AttributeError):
+    pass
 
-try:
-    _HAS_FACEMESH = _HAS_MEDIAPIPE and hasattr(mp.solutions, "face_mesh")
-except Exception:
-    _HAS_FACEMESH = False
+# Path to the face landmarker model
+MODEL_PATH = Path(__file__).parent.parent / "models" / "face_landmarker.task"
 
 TARGET_WIDTH = 1080
 TARGET_HEIGHT = 1920
@@ -52,27 +57,30 @@ def _assign_face_to_slot(center_x: float, slots: dict[int, dict], slot_threshold
             return slot_id
     # New slot
     new_id = max(slots.keys(), default=-1) + 1
-    slots[new_id] = {"avg_cx": center_x, "count": 0, "lip_gaps": [], "bbox_mouth_ys": []}
+    slots[new_id] = {"avg_cx": center_x, "count": 0, "lip_gaps": []}
     return new_id
 
 
 def _detect_face_positions(video_path: Path) -> list[dict]:
     """Sample frames, detect ALL faces, and identify the active speaker.
 
-    Uses a tiered approach:
-      1. FaceMesh — lip landmark distance (13↔14) variation to find the speaker.
-      2. FaceDetection — lower-bbox movement as a speech proxy.
-      3. Empty list → caller falls back to center crop.
+    Uses MediaPipe FaceLandmarker (Tasks API) with lip landmark distance
+    (landmarks 13 ↔ 14) variation to find the speaker.
 
     Returns list of {time, center_x} for the identified speaker only,
     where center_x is 0.0–1.0 relative to frame width.
     """
-    if not _HAS_MEDIAPIPE:
-        logger.info("MediaPipe or OpenCV not installed — using center crop")
+    if not _HAS_FACE_LANDMARKER or not MODEL_PATH.exists():
+        if not _HAS_MEDIAPIPE:
+            logger.info("MediaPipe or OpenCV not installed — using center crop")
+        elif not MODEL_PATH.exists():
+            logger.warning(f"Face landmarker model not found at {MODEL_PATH} — using center crop")
+        else:
+            logger.info("FaceLandmarker not available — using center crop")
         return []
 
     cap = None
-    detector = None
+    landmarker = None
 
     try:
         cap = cv2.VideoCapture(str(video_path))
@@ -87,54 +95,19 @@ def _detect_face_positions(video_path: Path) -> list[dict]:
 
         duration = total_frames / fps
 
-        # ------------------------------------------------------------------
-        # Tier 1: Try FaceMesh (gives lip landmarks for speech detection)
-        # ------------------------------------------------------------------
-        if _HAS_FACEMESH:
-            positions = _detect_with_facemesh(cap, fps, duration)
-            if positions:
-                return positions
-            # Reset capture for fallback
-            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-
-        # ------------------------------------------------------------------
-        # Tier 2: FaceDetection — track bbox mouth-area movement
-        # ------------------------------------------------------------------
-        positions = _detect_with_face_detection(cap, fps, duration)
-        return positions
-
-    except Exception as e:
-        logger.warning(f"Face detection failed: {e}. Falling back to center crop.")
-        return []
-
-    finally:
-        if cap is not None:
-            cap.release()
-
-
-def _detect_with_facemesh(cap, fps: float, duration: float) -> list[dict]:
-    """Use MediaPipe FaceMesh to identify the speaker via lip movement.
-
-    Key lip landmarks:
-        13 — upper lip center
-        14 — lower lip center
-        61 — left mouth corner
-       291 — right mouth corner
-
-    The face whose lip-open distance (13↔14) varies the most is speaking.
-    """
-    face_mesh = None
-    try:
-        face_mesh = mp.solutions.face_mesh.FaceMesh(
-            static_image_mode=False,
-            max_num_faces=6,
-            refine_landmarks=True,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5,
+        # Create FaceLandmarker
+        opts = mp.tasks.vision.FaceLandmarkerOptions(
+            base_options=mp.tasks.BaseOptions(model_asset_path=str(MODEL_PATH)),
+            num_faces=6,
+            output_face_blendshapes=False,
+            output_facial_transformation_matrixes=False,
+            min_face_detection_confidence=0.4,
+            min_face_presence_confidence=0.4,
+            min_tracking_confidence=0.4,
         )
+        landmarker = mp.tasks.vision.FaceLandmarker.create_from_options(opts)
 
         slots: dict[int, dict] = {}
-        # per-slot, per-frame data:  slot_id -> list of {time, center_x}
         slot_positions: dict[int, list[dict]] = defaultdict(list)
         current_time = 0.0
 
@@ -145,20 +118,23 @@ def _detect_with_facemesh(cap, fps: float, duration: float) -> list[dict]:
             if not ret:
                 break
 
-            h, w, _ = frame.shape
+            # Convert BGR → RGB for MediaPipe
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            results = face_mesh.process(rgb_frame)
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
 
-            if results.multi_face_landmarks:
-                for face_lm in results.multi_face_landmarks:
-                    lms = face_lm.landmark
-                    # Face center_x from nose tip (landmark 1) or average of bbox
-                    center_x = lms[1].x
+            result = landmarker.detect(mp_image)
+
+            if result.face_landmarks:
+                for face_lm in result.face_landmarks:
+                    # face_lm is a list of NormalizedLandmark objects
+                    # Nose tip = landmark 1 for horizontal center
+                    center_x = face_lm[1].x
                     center_x = max(0.0, min(1.0, center_x))
 
                     # Lip gap — vertical distance between upper and lower lip
-                    upper_lip_y = lms[13].y
-                    lower_lip_y = lms[14].y
+                    # Landmark 13 = upper lip center, 14 = lower lip center
+                    upper_lip_y = face_lm[13].y
+                    lower_lip_y = face_lm[14].y
                     lip_gap = abs(lower_lip_y - upper_lip_y)
 
                     slot_id = _assign_face_to_slot(center_x, slots)
@@ -173,6 +149,7 @@ def _detect_with_facemesh(cap, fps: float, duration: float) -> list[dict]:
             current_time += SAMPLE_INTERVAL
 
         if not slots:
+            logger.info("No faces detected in video — using center crop")
             return []
 
         # Pick the slot with the highest lip-gap variance (= most speech)
@@ -193,102 +170,24 @@ def _detect_with_facemesh(cap, fps: float, duration: float) -> list[dict]:
 
         positions = slot_positions[best_slot]
         total_samples = max(1, int(duration / SAMPLE_INTERVAL))
+        avg_cx = slots[best_slot]["avg_cx"]
         logger.info(
-            f"FaceMesh speaker detection: slot {best_slot} "
+            f"Speaker detected: slot {best_slot} at x={avg_cx:.2f} "
             f"(lip variance {best_variance:.6f}), "
-            f"{len(positions)}/{total_samples} samples"
+            f"{len(positions)}/{total_samples} samples, "
+            f"{len(slots)} face(s) tracked"
         )
         return positions
 
     except Exception as e:
-        logger.warning(f"FaceMesh detection failed: {e}")
+        logger.warning(f"Face detection failed: {e}. Falling back to center crop.")
         return []
 
     finally:
-        if face_mesh is not None:
-            face_mesh.close()
-
-
-def _detect_with_face_detection(cap, fps: float, duration: float) -> list[dict]:
-    """Fallback: use MediaPipe FaceDetection, pick the face whose lower-bbox
-    region (mouth area) moves the most across frames — a rough speech proxy.
-    """
-    face_detection = None
-    try:
-        mp_face = mp.solutions.face_detection
-        face_detection = mp_face.FaceDetection(
-            model_selection=1,  # Full-range model
-            min_detection_confidence=0.5,
-        )
-
-        slots: dict[int, dict] = {}
-        slot_positions: dict[int, list[dict]] = defaultdict(list)
-        current_time = 0.0
-
-        while current_time < duration:
-            frame_num = int(current_time * fps)
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_num)
-            ret, frame = cap.read()
-            if not ret:
-                break
-
-            rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            results = face_detection.process(rgb_frame)
-
-            if results.detections:
-                for det in results.detections:
-                    bbox = det.location_data.relative_bounding_box
-                    center_x = bbox.xmin + bbox.width / 2
-                    center_x = max(0.0, min(1.0, center_x))
-
-                    # Bottom of the bbox ≈ mouth area
-                    mouth_y = bbox.ymin + bbox.height
-
-                    slot_id = _assign_face_to_slot(center_x, slots)
-                    slot = slots[slot_id]
-                    slot["avg_cx"] = (slot["avg_cx"] * slot["count"] + center_x) / (slot["count"] + 1)
-                    slot["count"] += 1
-                    slot["bbox_mouth_ys"].append(mouth_y)
-
-                    slot_positions[slot_id].append({"time": current_time, "center_x": center_x})
-
-            current_time += SAMPLE_INTERVAL
-
-        if not slots:
-            return []
-
-        # Pick the slot with the highest variance in mouth_y (= likely speaking)
-        import statistics
-        best_slot = None
-        best_variance = -1.0
-        for slot_id, slot in slots.items():
-            if len(slot["bbox_mouth_ys"]) < 3:
-                continue
-            var = statistics.variance(slot["bbox_mouth_ys"])
-            if var > best_variance:
-                best_variance = var
-                best_slot = slot_id
-
-        if best_slot is None:
-            # Not enough variance data — pick the most frequently seen face
-            best_slot = max(slots, key=lambda sid: slots[sid]["count"])
-
-        positions = slot_positions[best_slot]
-        total_samples = max(1, int(duration / SAMPLE_INTERVAL))
-        logger.info(
-            f"FaceDetection speaker detection: slot {best_slot} "
-            f"(mouth-y variance {best_variance:.6f}), "
-            f"{len(positions)}/{total_samples} samples"
-        )
-        return positions
-
-    except Exception as e:
-        logger.warning(f"FaceDetection failed: {e}. Falling back to center crop.")
-        return []
-
-    finally:
-        if face_detection is not None:
-            face_detection.close()
+        if cap is not None:
+            cap.release()
+        if landmarker is not None:
+            landmarker.close()
 
 
 def _smooth_positions(positions: list[dict]) -> float:
@@ -377,6 +276,8 @@ def reframe_clip(
         if positions:
             face_center_x = _smooth_positions(positions)
             logger.info(f"Smart crop center: {face_center_x:.2f}")
+        else:
+            logger.info(f"No speaker found — center crop for {clip_path.name}")
 
     crop_filter = _build_crop_filter(source_width, source_height, face_center_x)
 

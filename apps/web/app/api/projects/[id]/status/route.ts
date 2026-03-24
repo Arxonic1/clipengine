@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getProject, getDb } from "@/lib/db";
 
 // GET /api/projects/:id/status — lightweight status poll endpoint
 export async function GET(
@@ -7,36 +7,29 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const project = getProject(id);
 
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const { data, error } = await supabase
-    .from("projects")
-    .select("status, error_message, started_at, completed_at, created_at")
-    .eq("id", id)
-    .single();
-
-  if (error || !data) {
+  if (!project) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
 
   // Calculate queue position for pending projects
   let queue_position: number | undefined;
-  if (data.status === "pending") {
-    const { count } = await supabase
-      .from("projects")
-      .select("id", { count: "exact", head: true })
-      .eq("status", "pending")
-      .not("started_at", "is", null)
-      .lt("created_at", data.created_at);
-    queue_position = (count ?? 0) + 1;
+  if (project.status === "pending") {
+    const db = getDb();
+    const row = db
+      .prepare(
+        "SELECT COUNT(*) as count FROM projects WHERE status = 'pending' AND started_at IS NOT NULL AND created_at < ?"
+      )
+      .get(project.created_at) as { count: number };
+    queue_position = (row?.count ?? 0) + 1;
   }
 
-  return NextResponse.json({ ...data, queue_position });
+  return NextResponse.json({
+    status: project.status,
+    error_message: project.error_message,
+    started_at: project.started_at,
+    completed_at: project.completed_at,
+    queue_position,
+  });
 }

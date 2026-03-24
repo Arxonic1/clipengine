@@ -250,7 +250,17 @@ Return ONLY valid JSON, no other text."""
             for item in batch:
                 interesting_chunks.append(chunks[item["idx"]])
 
-    logger.info(f"Classification: {len(interesting_chunks)}/{len(chunks)} chunks marked interesting")
+    # Deduplicate in case fallback added duplicates
+    seen_starts = set()
+    unique_chunks = []
+    for chunk in interesting_chunks:
+        key = chunk["start"]
+        if key not in seen_starts:
+            seen_starts.add(key)
+            unique_chunks.append(chunk)
+    interesting_chunks = unique_chunks
+
+    logger.info(f"Classification: {len(interesting_chunks)} of {len(chunks)} chunks marked interesting")
     return interesting_chunks
 
 

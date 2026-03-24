@@ -1,43 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { writeFile, mkdir } from "fs/promises";
+import path from "path";
 
-// POST /api/upload — generate a signed upload URL for direct client-to-Supabase upload
-// This bypasses Vercel's 4.5MB body limit and avoids CORS issues
+const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(process.cwd(), "..", "..", "uploads");
+
+// POST /api/upload — receive file upload and save to local disk
 export async function POST(request: NextRequest) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const formData = await request.formData();
+  const file = formData.get("file") as File | null;
+  const storagePath = formData.get("storage_path") as string | null;
 
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const { storage_path } = await request.json();
-
-  if (!storage_path) {
+  if (!file || !storagePath) {
     return NextResponse.json(
-      { error: "storage_path is required" },
+      { error: "file and storage_path are required" },
       { status: 400 }
     );
   }
 
-  // Security: ensure the storage path starts with the user's ID
-  if (!storage_path.startsWith(user.id)) {
-    return NextResponse.json({ error: "Invalid storage path" }, { status: 403 });
-  }
+  const fullPath = path.join(UPLOAD_DIR, storagePath);
 
-  const { data, error } = await supabase.storage
-    .from("videos")
-    .createSignedUploadUrl(storage_path);
+  // Create directory structure
+  await mkdir(path.dirname(fullPath), { recursive: true });
 
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  }
+  // Write file to disk
+  const bytes = await file.arrayBuffer();
+  await writeFile(fullPath, Buffer.from(bytes));
 
-  return NextResponse.json({
-    signed_url: data.signedUrl,
-    token: data.token,
-    path: data.path,
-  });
+  return NextResponse.json({ success: true, path: storagePath });
 }

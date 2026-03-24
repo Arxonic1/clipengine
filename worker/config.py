@@ -6,17 +6,18 @@ load_dotenv()
 
 
 class Config:
-    # Supabase
-    SUPABASE_URL: str = os.environ["SUPABASE_URL"]
-    SUPABASE_SERVICE_ROLE_KEY: str = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
-    STORAGE_BUCKET: str = "clipengine"
-
     # Venice AI (transcription + analysis)
     VENICE_API_KEY: str = os.environ["VENICE_API_KEY"]
     VENICE_BASE_URL: str = os.getenv("VENICE_BASE_URL", "https://api.venice.ai/api/v1")
 
     # Uploads (local disk — shared with Next.js)
-    UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", "/tmp/clipengine-uploads")
+    UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", str(Path(__file__).parent.parent / "uploads"))
+
+    # SQLite database (shared with Next.js)
+    DATABASE_PATH: str = os.getenv("DATABASE_PATH", str(Path(__file__).parent.parent / "data" / "clipengine.db"))
+
+    # Output directory for processed clips (same as UPLOAD_DIR — clips stored alongside sources)
+    OUTPUT_DIR: str = os.getenv("OUTPUT_DIR", os.getenv("UPLOAD_DIR", str(Path(__file__).parent.parent / "uploads")))
 
     # Processing
     TEMP_DIR: Path = Path(os.getenv("TEMP_DIR", "/tmp/clipengine"))

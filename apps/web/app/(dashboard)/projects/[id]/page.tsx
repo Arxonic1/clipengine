@@ -2,7 +2,6 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
 import { ProcessingStatus } from "@/components/processing-status";
 import { ClipCard } from "@/components/clip-card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -24,17 +23,16 @@ export default function ProjectDetailPage() {
   const [retrying, setRetrying] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const supabase = createClient();
 
   const fetchProject = useCallback(async () => {
-    const { data } = await supabase
-      .from("projects")
-      .select("*")
-      .eq("id", id)
-      .single<Project>();
-    if (data) setProject(data);
-    return data;
-  }, [id, supabase]);
+    const res = await fetch(`/api/projects/${id}`);
+    if (res.ok) {
+      const data = await res.json();
+      setProject(data.project);
+      return data.project;
+    }
+    return null;
+  }, [id]);
 
   const fetchClips = useCallback(async () => {
     const res = await fetch(`/api/projects/${id}/clips`);
@@ -75,7 +73,6 @@ export default function ProjectDetailPage() {
     try {
       const res = await fetch(`/api/projects/${id}`, { method: "PATCH" });
       if (res.ok) {
-        // Re-fetch and restart polling
         await fetchProject();
         window.location.reload();
       }
@@ -103,7 +100,6 @@ export default function ProjectDetailPage() {
       const res = await fetch(`/api/projects/${id}/export`);
       if (!res.ok) return;
       const data = await res.json();
-      // Download each clip sequentially to avoid browser blocking
       for (const clip of data.clips) {
         if (clip.url) {
           const a = document.createElement("a");
@@ -112,7 +108,6 @@ export default function ProjectDetailPage() {
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
-          // Small delay between downloads so browser doesn't block them
           await new Promise((r) => setTimeout(r, 500));
         }
       }
@@ -187,13 +182,13 @@ export default function ProjectDetailPage() {
         <p className="text-sm text-muted-foreground mt-1">
           {project.source_filename}
           {project.source_duration_seconds &&
-            ` · ${Math.round(project.source_duration_seconds / 60)} min`}
+            ` \u00b7 ${Math.round(project.source_duration_seconds / 60)} min`}
         </p>
       </div>
 
       {isProcessing && <ProcessingStatus project={project} />}
 
-      {/* Failed state with human-readable error + retry */}
+      {/* Failed state */}
       {project.status === "failed" && project.error_message && (
         <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 space-y-3">
           <p className="text-sm font-medium text-destructive">

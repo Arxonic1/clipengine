@@ -1,22 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createProject, updateProject, LOCAL_USER_ID } from "@/lib/db";
 import { spawn } from "child_process";
 import { mkdir } from "fs/promises";
 import path from "path";
+import { randomUUID } from "crypto";
 
-const UPLOAD_DIR = process.env.UPLOAD_DIR || "/tmp/clipengine-uploads";
+const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(process.cwd(), "..", "..", "uploads");
 
 // POST /api/import-youtube — import a video from YouTube URL
 export async function POST(request: NextRequest) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
   let body: { url?: string; title?: string; clip_length?: string; caption_style?: string };
   try {
     body = await request.json();
@@ -40,7 +32,6 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    // First, get video info without downloading
     const info = await getVideoInfo(url.trim());
 
     if (!info.title) {
@@ -52,38 +43,32 @@ export async function POST(request: NextRequest) {
 
     const projectTitle = title?.trim() || info.title;
     const filename = `${info.id || "video"}.mp4`;
-    const storagePath = `${user.id}/${crypto.randomUUID()}/source/${filename}`;
+    const storagePath = `${LOCAL_USER_ID}/${randomUUID()}/source/${filename}`;
     const fullPath = path.join(UPLOAD_DIR, storagePath);
 
-    // Create directory
     await mkdir(path.dirname(fullPath), { recursive: true });
 
-    // Create the project in DB
-    const { data: project, error: dbError } = await supabase
-      .from("projects")
-      .insert({
-        user_id: user.id,
-        title: projectTitle.slice(0, 200),
-        status: "pending",
-        source_filename: filename,
-        source_storage_path: storagePath,
-      })
-      .select()
-      .single();
+    const project = createProject({
+      title: projectTitle.slice(0, 200),
+      source_filename: filename,
+      source_storage_path: storagePath,
+      clip_length,
+      caption_style,
+    });
 
-    if (dbError || !project) {
+    if (!project) {
       return NextResponse.json(
-        { error: dbError?.message || "Failed to create project" },
+        { error: "Failed to create project" },
         { status: 500 }
       );
     }
 
-    // Download video in background (don't await — let it run)
-    downloadVideo(url.trim(), fullPath, project.id, supabase);
+    // Download video in background
+    downloadVideo(url.trim(), fullPath, project.id as string);
 
     return NextResponse.json({
       project,
-      message: `Downloading "${info.title}" — this may take a few minutes.`,
+      message: `Downloading "${info.title}" \u2014 this may take a few minutes.`,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to import video";
@@ -129,8 +114,6 @@ async function downloadVideo(
   url: string,
   outputPath: string,
   projectId: string,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  supabase: any
 ) {
   try {
     await new Promise<void>((resolve, reject) => {
@@ -153,7 +136,6 @@ async function downloadVideo(
         }
       });
 
-      // 30 minute timeout for large videos
       setTimeout(() => {
         proc.kill();
         reject(new Error("Download timed out after 30 minutes"));
@@ -161,16 +143,9 @@ async function downloadVideo(
     });
 
     // Mark as ready for processing
-    await supabase
-      .from("projects")
-      .update({ started_at: new Date().toISOString() })
-      .eq("id", projectId);
-
+    updateProject(projectId, { started_at: new Date().toISOString() });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Download failed";
-    await supabase
-      .from("projects")
-      .update({ status: "failed", error_message: msg })
-      .eq("id", projectId);
+    updateProject(projectId, { status: "failed", error_message: msg });
   }
 }

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getProject, deleteProject, updateProject, getDb } from "@/lib/db";
 
 // GET /api/projects/:id — get project detail
 export async function GET(
@@ -7,69 +7,36 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const project = getProject(id);
 
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const { data: project, error } = await supabase
-    .from("projects")
-    .select("*")
-    .eq("id", id)
-    .single();
-
-  if (error || !project) {
+  if (!project) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
 
   return NextResponse.json({ project });
 }
 
-// DELETE /api/projects/:id — delete a project (pending or failed only)
+// DELETE /api/projects/:id — delete a project
 export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const project = getProject(id);
 
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const { data: project } = await supabase
-    .from("projects")
-    .select("id, user_id, status, source_storage_path")
-    .eq("id", id)
-    .single();
-
-  if (!project || project.user_id !== user.id) {
+  if (!project) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  // Allow deleting pending, failed, or completed projects
   const deletableStatuses = ["pending", "failed", "completed"];
-  if (!deletableStatuses.includes(project.status)) {
+  if (!deletableStatuses.includes(project.status as string)) {
     return NextResponse.json(
       { error: "Cannot delete a project that is currently processing" },
       { status: 409 }
     );
   }
 
-  // Delete from DB (cascades to transcripts and clips)
-  const { error } = await supabase.from("projects").delete().eq("id", id);
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  }
-
+  deleteProject(id);
   return NextResponse.json({ success: true });
 }
 
@@ -79,22 +46,9 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const project = getProject(id);
 
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const { data: project } = await supabase
-    .from("projects")
-    .select("id, user_id, status")
-    .eq("id", id)
-    .single();
-
-  if (!project || project.user_id !== user.id) {
+  if (!project) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
@@ -106,23 +60,17 @@ export async function PATCH(
   }
 
   // Delete old transcripts and clips for a clean retry
-  await supabase.from("clips").delete().eq("project_id", id);
-  await supabase.from("transcripts").delete().eq("project_id", id);
+  const db = getDb();
+  db.prepare("DELETE FROM clips WHERE project_id = ?").run(id);
+  db.prepare("DELETE FROM transcripts WHERE project_id = ?").run(id);
 
   // Reset to pending with started_at set so worker picks it up
-  const { error } = await supabase
-    .from("projects")
-    .update({
-      status: "pending",
-      error_message: null,
-      started_at: new Date().toISOString(),
-      completed_at: null,
-    })
-    .eq("id", id);
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  }
+  updateProject(id, {
+    status: "pending",
+    error_message: null,
+    started_at: new Date().toISOString(),
+    completed_at: null,
+  });
 
   return NextResponse.json({ success: true });
 }

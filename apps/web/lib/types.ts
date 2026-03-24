@@ -40,6 +40,8 @@ export interface Project {
   source_size_bytes: number | null;
   clip_length: "short" | "medium" | "long" | "auto";
   caption_style: "default" | "bold_white" | "neon" | "minimal" | "none";
+  progress: number;
+  progress_detail: string | null;
   started_at: string | null;
   completed_at: string | null;
   created_at: string;

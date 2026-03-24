@@ -7,16 +7,8 @@ const nextConfig: NextConfig = {
       bodySizeLimit: "2gb",
     },
   },
-  // Allow video thumbnails and Supabase storage images
-  images: {
-    remotePatterns: [
-      {
-        protocol: "https",
-        hostname: "*.supabase.co",
-        pathname: "/storage/v1/object/**",
-      },
-    ],
-  },
+  // better-sqlite3 is a native module, must be external
+  serverExternalPackages: ["better-sqlite3"],
 };
 
 export default nextConfig;

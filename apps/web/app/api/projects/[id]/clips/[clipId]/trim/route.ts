@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getProject, getClip, updateClip } from "@/lib/db";
 
 // PATCH /api/projects/:id/clips/:clipId/trim — adjust clip start/end times
 export async function PATCH(
@@ -7,27 +7,12 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string; clipId: string }> }
 ) {
   const { id, clipId } = await params;
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
 
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  // Verify project ownership
-  const { data: project } = await supabase
-    .from("projects")
-    .select("id, user_id")
-    .eq("id", id)
-    .single();
-
-  if (!project || project.user_id !== user.id) {
+  const project = getProject(id);
+  if (!project) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  // Parse and validate request body
   const body = await request.json();
   const { start_time, end_time } = body;
 
@@ -54,34 +39,17 @@ export async function PATCH(
     );
   }
 
-  // Verify clip belongs to this project
-  const { data: clip } = await supabase
-    .from("clips")
-    .select("id, project_id")
-    .eq("id", clipId)
-    .eq("project_id", id)
-    .single();
-
+  const clip = getClip(clipId, id);
   if (!clip) {
     return NextResponse.json({ error: "Clip not found" }, { status: 404 });
   }
 
-  // Update clip with new times and reset status to pending for re-processing
-  const { data: updatedClip, error } = await supabase
-    .from("clips")
-    .update({
-      start_time,
-      end_time,
-      duration,
-      status: "pending",
-    })
-    .eq("id", clipId)
-    .select("*")
-    .single();
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  }
+  const updatedClip = updateClip(clipId, {
+    start_time,
+    end_time,
+    duration,
+    status: "pending",
+  });
 
   return NextResponse.json({ clip: updatedClip });
 }

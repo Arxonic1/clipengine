@@ -1,68 +1,45 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
-import type { Clip, ClipWithUrl } from "@/lib/types";
+import { getProject, getClipsByProject } from "@/lib/db";
+import type { ClipWithUrl } from "@/lib/types";
 
-// GET /api/projects/:id/clips — get clips with signed download URLs
+// GET /api/projects/:id/clips — get clips with local file URLs
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const project = getProject(id);
 
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  // Verify project ownership
-  const { data: project } = await supabase
-    .from("projects")
-    .select("id, user_id")
-    .eq("id", id)
-    .single();
-
-  if (!project || project.user_id !== user.id) {
+  if (!project) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const { data: clips, error } = await supabase
-    .from("clips")
-    .select("*")
-    .eq("project_id", id)
-    .eq("status", "completed")
-    .order("rank", { ascending: true })
-    .returns<Clip[]>();
+  const clips = getClipsByProject(id, "completed") as Array<Record<string, unknown>>;
 
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  }
+  // Map storage paths to local file URLs
+  const clipsWithUrls: ClipWithUrl[] = (clips || []).map((clip) => {
+    let video_url: string | null = null;
+    let thumbnail_url: string | null = null;
 
-  // Generate signed URLs for each clip (valid for 1 hour)
-  const clipsWithUrls: ClipWithUrl[] = await Promise.all(
-    (clips || []).map(async (clip) => {
-      let video_url: string | null = null;
-      let thumbnail_url: string | null = null;
+    if (clip.storage_path) {
+      video_url = `/api/files/${clip.storage_path}`;
+    }
+    if (clip.thumbnail_path) {
+      thumbnail_url = `/api/files/${clip.thumbnail_path}`;
+    }
 
-      if (clip.storage_path) {
-        const { data } = await supabase.storage
-          .from("clipengine")
-          .createSignedUrl(clip.storage_path, 3600);
-        video_url = data?.signedUrl ?? null;
+    // Parse tags from JSON string
+    let tags: string[] = [];
+    if (clip.tags) {
+      try {
+        tags = JSON.parse(clip.tags as string);
+      } catch {
+        tags = [];
       }
+    }
 
-      if (clip.thumbnail_path) {
-        const { data } = await supabase.storage
-          .from("clipengine")
-          .createSignedUrl(clip.thumbnail_path, 3600);
-        thumbnail_url = data?.signedUrl ?? null;
-      }
-
-      return { ...clip, video_url, thumbnail_url };
-    })
-  );
+    return { ...clip, video_url, thumbnail_url, tags } as unknown as ClipWithUrl;
+  });
 
   return NextResponse.json({ clips: clipsWithUrls });
 }

@@ -1,76 +1,72 @@
-"""Supabase client for the worker process.
+"""SQLite database layer for the worker process.
 
-Uses the service_role key which bypasses RLS — this is intentional.
-The worker needs to read/write all projects regardless of user.
-
-Uses httpx directly to avoid Python supabase client's key format restrictions.
+Uses the same database file as the Next.js frontend.
 """
 
+import json
 import logging
+import sqlite3
+import uuid
 from datetime import datetime, timedelta, timezone
-import httpx
+from pathlib import Path
+
 from config import config
 
 logger = logging.getLogger(__name__)
 
-_headers: dict | None = None
+_conn: sqlite3.Connection | None = None
 
 
-def _get_headers() -> dict:
-    """Build auth headers for Supabase REST API."""
-    global _headers
-    if _headers is None:
-        _headers = {
-            "apikey": config.SUPABASE_SERVICE_ROLE_KEY,
-            "Authorization": f"Bearer {config.SUPABASE_SERVICE_ROLE_KEY}",
-            "Content-Type": "application/json",
-            "Prefer": "return=representation",
-        }
-    return _headers
+def _get_conn() -> sqlite3.Connection:
+    """Get or create a SQLite connection."""
+    global _conn
+    if _conn is None:
+        db_path = Path(config.DATABASE_PATH)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        _conn = sqlite3.connect(str(db_path), timeout=30)
+        _conn.row_factory = sqlite3.Row
+        _conn.execute("PRAGMA journal_mode = WAL")
+        _conn.execute("PRAGMA foreign_keys = ON")
+    return _conn
 
 
-def _rest_url(table: str) -> str:
-    """Build the PostgREST URL for a table."""
-    return f"{config.SUPABASE_URL}/rest/v1/{table}"
-
-
-def _get(table: str, params: dict) -> list[dict]:
-    """GET request to PostgREST."""
-    r = httpx.get(_rest_url(table), headers=_get_headers(), params=params, timeout=30)
-    r.raise_for_status()
-    return r.json()
-
-
-def _post(table: str, data: dict | list) -> list[dict]:
-    """POST (insert) to PostgREST."""
-    r = httpx.post(_rest_url(table), headers=_get_headers(), json=data, timeout=30)
-    r.raise_for_status()
-    return r.json()
-
-
-def _patch(table: str, data: dict, params: dict) -> list[dict]:
-    """PATCH (update) to PostgREST."""
-    r = httpx.patch(_rest_url(table), headers=_get_headers(), json=data, params=params, timeout=30)
-    r.raise_for_status()
-    return r.json()
+def _row_to_dict(row: sqlite3.Row | None) -> dict | None:
+    """Convert a sqlite3.Row to a dict."""
+    if row is None:
+        return None
+    return dict(row)
 
 
 def pick_next_job() -> dict | None:
     """Pick the oldest pending project that has started_at set (upload confirmed)."""
-    result = _get("projects", {
-        "select": "*",
-        "status": "eq.pending",
-        "started_at": "not.is.null",
-        "order": "created_at.asc",
-        "limit": "1",
-    })
-    return result[0] if result else None
+    conn = _get_conn()
+    row = conn.execute(
+        "SELECT * FROM projects WHERE status = 'pending' AND started_at IS NOT NULL ORDER BY created_at ASC LIMIT 1"
+    ).fetchone()
+    return _row_to_dict(row)
 
 
 def update_project_status(project_id: str, status: str, **extra_fields) -> None:
     """Update project status and any additional fields."""
-    data = {"status": status, **extra_fields}
-    _patch("projects", data, {"id": f"eq.{project_id}"})
+    conn = _get_conn()
+    fields = {"status": status, **extra_fields}
+    set_clause = ", ".join(f"{k} = ?" for k in fields)
+    values = list(fields.values())
+    conn.execute(
+        f"UPDATE projects SET {set_clause}, updated_at = datetime('now') WHERE id = ?",
+        [*values, project_id],
+    )
+    conn.commit()
+
+
+def update_project_heartbeat(project_id: str) -> None:
+    """Touch updated_at without changing status — keeps the frontend from showing stall warnings."""
+    conn = _get_conn()
+    conn.execute(
+        "UPDATE projects SET updated_at = datetime('now') WHERE id = ?",
+        [project_id],
+    )
+    conn.commit()
 
 
 def fail_project(project_id: str, error_message: str) -> None:
@@ -82,20 +78,66 @@ def fail_project(project_id: str, error_message: str) -> None:
 
 def save_transcript(project_id: str, transcript_data: dict) -> str:
     """Insert transcript record and return its ID."""
-    result = _post("transcripts", {"project_id": project_id, **transcript_data})
-    return result[0]["id"]
+    conn = _get_conn()
+    transcript_id = str(uuid.uuid4())
+    segments_json = json.dumps(transcript_data.get("segments", []))
+    conn.execute(
+        "INSERT INTO transcripts (id, project_id, full_text, segments, language, duration_seconds, word_count) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            transcript_id,
+            project_id,
+            transcript_data.get("full_text", ""),
+            segments_json,
+            transcript_data.get("language"),
+            transcript_data.get("duration_seconds"),
+            transcript_data.get("word_count"),
+        ],
+    )
+    conn.commit()
+    return transcript_id
 
 
 def save_clips(project_id: str, clips: list[dict]) -> list[dict]:
     """Insert clip records and return them with IDs."""
-    rows = [{"project_id": project_id, **clip} for clip in clips]
-    result = _post("clips", rows)
-    return result
+    conn = _get_conn()
+    results = []
+    for clip in clips:
+        clip_id = str(uuid.uuid4())
+        tags_json = json.dumps(clip.get("tags", []))
+        conn.execute(
+            """INSERT INTO clips (id, project_id, title, rank, score, start_time, end_time, duration,
+               transcript_text, hook_text, tags, ai_reasoning, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+            [
+                clip_id,
+                project_id,
+                clip.get("title", "Untitled"),
+                clip.get("rank", 0),
+                clip.get("score", 0),
+                clip.get("start_time", 0),
+                clip.get("end_time", 0),
+                clip.get("duration", clip.get("end_time", 0) - clip.get("start_time", 0)),
+                clip.get("transcript_text", ""),
+                clip.get("hook_text"),
+                tags_json,
+                clip.get("reasoning") or clip.get("ai_reasoning"),
+            ],
+        )
+        results.append({"id": clip_id, "project_id": project_id, **clip})
+    conn.commit()
+    return results
 
 
 def update_clip(clip_id: str, **fields) -> None:
     """Update a clip record."""
-    _patch("clips", fields, {"id": f"eq.{clip_id}"})
+    conn = _get_conn()
+    set_clause = ", ".join(f"{k} = ?" for k in fields)
+    values = list(fields.values())
+    conn.execute(
+        f"UPDATE clips SET {set_clause} WHERE id = ?",
+        [*values, clip_id],
+    )
+    conn.commit()
 
 
 def recover_stuck_jobs(timeout_minutes: int = 10) -> int:
@@ -104,23 +146,24 @@ def recover_stuck_jobs(timeout_minutes: int = 10) -> int:
     Called on worker startup to recover from crashes.
     Returns number of jobs reset.
     """
+    conn = _get_conn()
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=timeout_minutes)).isoformat()
 
     terminal_statuses = ("completed", "failed", "pending")
 
-    # Find jobs updated before cutoff
-    result = _get("projects", {
-        "select": "id,status",
-        "updated_at": f"lt.{cutoff}",
-    })
+    rows = conn.execute(
+        "SELECT id, status FROM projects WHERE updated_at < ?", [cutoff]
+    ).fetchall()
 
     count = 0
-    for project in result:
-        if project["status"] not in terminal_statuses:
-            _patch("projects", {
-                "status": "pending",
-                "error_message": "Recovered after worker restart",
-            }, {"id": f"eq.{project['id']}"})
+    for row in rows:
+        if row["status"] not in terminal_statuses:
+            conn.execute(
+                "UPDATE projects SET status = 'pending', error_message = 'Recovered after worker restart', updated_at = datetime('now') WHERE id = ?",
+                [row["id"]],
+            )
             count += 1
 
+    if count:
+        conn.commit()
     return count
