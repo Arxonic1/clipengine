@@ -121,67 +121,78 @@ def _split_audio(audio_path: Path, chunk_duration: int = 600) -> list[Path]:
     return chunks
 
 
+def _synthesize_words(seg_start: float, seg_end: float, seg_text: str) -> list[dict]:
+    """Venice returns short (~1s) segments but no per-word timestamps.
+    Split a segment's text into words and distribute timing evenly across
+    the segment span — accurate enough for caption highlighting at this
+    granularity (segments are only 1-3 words long).
+    """
+    words = seg_text.split()
+    if not words:
+        return []
+    span = max(seg_end - seg_start, 0.01)
+    per = span / len(words)
+    return [
+        {
+            "word": w,
+            "start": round(seg_start + i * per, 3),
+            "end": round(seg_start + (i + 1) * per, 3),
+        }
+        for i, w in enumerate(words)
+    ]
+
+
 def _parse_venice_response(data: dict) -> dict:
     """Parse Venice transcription response into our normalized format.
 
-    Venice returns:
+    Venice (whisper-large-v3, response_format=json, timestamps=true) returns:
     {
       "text": "...",
       "duration": 123.4,
-      "timestamps": {
-        "segments": [...],
-        "words": [...],
-        "characters": [...]
-      }
+      "timestamps": { "segment": [ {"text","start","end"}, ... ] }
     }
+    Note the key is "segment" (singular) and there is no "words" array —
+    per-word timings are synthesized from the short segments.
     """
     text = data.get("text", "").strip()
     duration = data.get("duration", 0)
     timestamps = data.get("timestamps", {})
 
-    # Parse segments
+    # Venice uses "segment" (singular); accept "segments" and top-level too.
+    raw_segments = (
+        timestamps.get("segment")
+        or timestamps.get("segments")
+        or data.get("segments")
+        or []
+    )
+
     segments = []
-    raw_segments = timestamps.get("segments", [])
     for seg in raw_segments:
+        seg_start = round(seg.get("start", 0), 3)
+        seg_end = round(seg.get("end", 0), 3)
+        seg_text = seg.get("text", "").strip()
+        # Use explicit words if the API ever provides them, else synthesize.
+        raw_words = seg.get("words", [])
+        if raw_words:
+            words = [
+                {
+                    "word": w.get("word", w.get("text", "")).strip(),
+                    "start": round(w.get("start", seg_start), 3),
+                    "end": round(w.get("end", seg_end), 3),
+                }
+                for w in raw_words
+                if w.get("word", w.get("text", "")).strip()
+            ]
+        else:
+            words = _synthesize_words(seg_start, seg_end, seg_text)
         segments.append({
-            "start": round(seg.get("start", 0), 3),
-            "end": round(seg.get("end", 0), 3),
-            "text": seg.get("text", "").strip(),
-            "words": [],
+            "start": seg_start,
+            "end": seg_end,
+            "text": seg_text,
+            "words": words,
         })
 
-    # Parse words and attach to segments
-    raw_words = timestamps.get("words", [])
-    all_words = []
-    for w in raw_words:
-        word_text = w.get("word", w.get("text", "")).strip()
-        w_start = w.get("start")
-        w_end = w.get("end")
-        if word_text and w_start is not None and w_end is not None:
-            all_words.append({
-                "word": word_text,
-                "start": round(w_start, 3),
-                "end": round(w_end, 3),
-            })
-
-    # Attach words to their segments
-    if all_words and segments:
-        seg_idx = 0
-        for word in all_words:
-            while seg_idx < len(segments) - 1 and word["start"] >= segments[seg_idx + 1]["start"]:
-                seg_idx += 1
-            segments[seg_idx]["words"].append(word)
-
-    # If no segments but we have words, create a single segment
-    if not segments and all_words:
-        segments = [{
-            "start": all_words[0]["start"],
-            "end": all_words[-1]["end"],
-            "text": text,
-            "words": all_words,
-        }]
-
-    # If no words and no segments but we have text, create a basic segment
+    # If no segments at all but we have text, create a basic segment
     if not segments and text:
         segments = [{
             "start": 0,
