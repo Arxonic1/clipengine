@@ -76,6 +76,26 @@ def fail_project(project_id: str, error_message: str) -> None:
     )
 
 
+def get_transcript(project_id: str) -> dict | None:
+    """Return a previously-saved transcript in the shape transcribe_audio
+    produces (so a re-run can skip the paid transcription step), or None."""
+    conn = _get_conn()
+    row = conn.execute(
+        "SELECT full_text, segments, language, duration_seconds, word_count "
+        "FROM transcripts WHERE project_id = ? ORDER BY created_at DESC LIMIT 1",
+        [project_id],
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "full_text": row["full_text"],
+        "segments": json.loads(row["segments"]),
+        "language": row["language"],
+        "duration_seconds": row["duration_seconds"],
+        "word_count": row["word_count"],
+    }
+
+
 def save_transcript(project_id: str, transcript_data: dict) -> str:
     """Insert transcript record and return its ID."""
     conn = _get_conn()

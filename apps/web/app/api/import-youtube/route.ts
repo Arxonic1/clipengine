@@ -31,6 +31,16 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Validate caption_style upfront — an invalid value otherwise fails only at
+  // the final captioning stage, after a full (paid) transcription run.
+  const CAPTION_STYLES = ["default", "bold_white", "neon", "minimal", "none"];
+  if (caption_style && !CAPTION_STYLES.includes(caption_style)) {
+    return NextResponse.json(
+      { error: `Invalid caption_style. Choose from: ${CAPTION_STYLES.join(", ")}` },
+      { status: 400 }
+    );
+  }
+
   try {
     const info = await getVideoInfo(url.trim());
 
@@ -118,7 +128,9 @@ async function downloadVideo(
   try {
     await new Promise<void>((resolve, reject) => {
       const proc = spawn("yt-dlp", [
-        "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        // Cap at 1080p — 4K sources make per-clip reframe re-encode prohibitively
+        // slow (300s+ ffmpeg timeouts) and memory-heavy enough to crash the worker.
+        "-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[ext=mp4]/best",
         "--merge-output-format", "mp4",
         "-o", outputPath,
         "--no-playlist",

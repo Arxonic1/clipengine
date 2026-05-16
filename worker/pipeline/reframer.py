@@ -297,7 +297,7 @@ def reframe_clip(
     ]
 
     logger.info(f"Reframing {clip_path.name} → {output_path.name}")
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
 
     if result.returncode != 0:
         raise RuntimeError(f"FFmpeg reframe failed: {result.stderr[-500:]}")
@@ -340,7 +340,7 @@ def reframe_all_clips(
                     "-movflags", "+faststart", "-y",
                     str(output),
                 ]
-                subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=True)
+                subprocess.run(cmd, capture_output=True, text=True, timeout=900, check=True)
                 reframed.append(output)
                 logger.info(f"Clip {i + 1}: center crop fallback succeeded")
             except Exception as e2:

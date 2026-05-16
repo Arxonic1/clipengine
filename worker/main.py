@@ -18,6 +18,7 @@ from db import (
     update_project_heartbeat,
     fail_project,
     save_transcript,
+    get_transcript,
     save_clips,
     update_clip,
     recover_stuck_jobs,
@@ -171,11 +172,21 @@ def process_project(project: dict) -> None:
         audio_path = extract_audio(video_path, work_dir)
         update_project_status(project_id, "extracting_audio", progress=18)
 
-        # Stage 3: Transcribe (18–40%) — longest step
+        # Stage 3: Transcribe (18–40%) — longest step.
+        # Resume: if a transcript was already saved for this project (e.g. a
+        # prior run crashed in a later stage), reuse it and skip the paid
+        # Venice transcription call.
         update_project_status(project_id, "transcribing", progress=20, progress_detail="Starting transcription")
-        transcript_data = transcribe_audio(audio_path)
-        update_project_status(project_id, "transcribing", progress=38, progress_detail="Saving transcript")
-        save_transcript(project_id, transcript_data)
+        transcript_data = get_transcript(project_id)
+        if transcript_data is not None:
+            logger.info(
+                f"Reusing saved transcript for {project_id} "
+                f"({transcript_data.get('word_count')} words) — skipping transcription"
+            )
+        else:
+            transcript_data = transcribe_audio(audio_path)
+            update_project_status(project_id, "transcribing", progress=38, progress_detail="Saving transcript")
+            save_transcript(project_id, transcript_data)
         update_project_status(project_id, "transcribing", progress=40, progress_detail=None)
 
         # Stage 4: AI analysis (40–55%)
