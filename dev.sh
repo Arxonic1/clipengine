@@ -37,9 +37,9 @@ start_all() {
 
   # 1. Next.js dev server
   cd "$ROOT/apps/web"
-  npx next dev --port 3002 > "$LOG_DIR/web.log" 2>&1 &
+  npx next dev --port 3007 > "$LOG_DIR/web.log" 2>&1 &
   echo $! > "$PID_DIR/web.pid"
-  echo "  Next.js dev server → http://localhost:3002  (pid $!)"
+  echo "  Next.js dev server → http://localhost:3007  (pid $!)"
 
   # 2. Python worker
   cd "$ROOT/worker"
