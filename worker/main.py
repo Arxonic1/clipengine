@@ -32,6 +32,7 @@ from pipeline.clipper import cut_all_clips
 from pipeline.reframer import reframe_all_clips
 from pipeline.captioner import caption_all_clips
 from pipeline.uploader import upload_all_clips
+from generate_thread import generate_thread
 
 # Logging setup
 logging.basicConfig(
@@ -250,11 +251,28 @@ def process_project(project: dict) -> None:
             clip_progress = 93 + int((i + 1) / num_clips * 6)  # 93–99
             update_project_status(project_id, "uploading", progress=clip_progress)
 
+        # Stage 9: Generate the X thread summary + matched clips.
+        # Best-effort — the clips are already saved, so a thread failure
+        # must not fail the project.
+        update_project_status(
+            project_id, "uploading", progress=99,
+            progress_detail="Generating X thread",
+        )
+        try:
+            generate_thread(project_id, video_path)
+            logger.info(f"X thread generated for project {project_id}")
+        except Exception as e:
+            logger.warning(
+                f"Thread generation failed for {project_id} "
+                f"(clips unaffected): {e}"
+            )
+
         # Done
         update_project_status(
             project_id,
             "completed",
             progress=100,
+            progress_detail=None,
             completed_at=datetime.now(timezone.utc).isoformat(),
         )
         logger.info(f"Project {project_id} completed: {len(final_clips)} clips generated")

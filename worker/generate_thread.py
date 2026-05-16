@@ -142,9 +142,14 @@ def _clamp_span(start: float, end: float, duration: float) -> tuple[float, float
     return round(start, 1), round(min(end, duration), 1)
 
 
-def main() -> None:
-    project_id = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PROJECT
+def generate_thread(project_id: str, source_path: Path) -> Path:
+    """Generate the X thread + matched clips for a project.
 
+    Reads the project's transcript from the DB, asks Venice for a
+    summary thread with per-post timestamps, cuts a landscape clip per
+    post from `source_path`, and writes `x-thread.md` + `clips-thread/`.
+    Returns the path to the written thread markdown.
+    """
     conn = sqlite3.connect(str(DB))
     title = conn.execute(
         "SELECT title FROM projects WHERE id = ?", [project_id]
@@ -165,7 +170,7 @@ def main() -> None:
     posts = _lenient_json(_call_venice(SYSTEM, user_prompt))["posts"]
     print(f"Got {len(posts)} posts")
 
-    meta = get_video_metadata(SOURCE)
+    meta = get_video_metadata(source_path)
     duration = meta["duration"]
     WORK.mkdir(parents=True, exist_ok=True)
     OUT = ROOT / "uploads/local-user" / project_id / "clips-thread"
@@ -193,7 +198,7 @@ def main() -> None:
         if start is not None and end is not None:
             clip_n += 1
             cs, ce = _clamp_span(start, end, duration)
-            raw = cut_clip(SOURCE, WORK, clip_n, cs, ce, duration)
+            raw = cut_clip(source_path, WORK, clip_n, cs, ce, duration)
             dest = OUT / f"post-{i + 1}-clip.mp4"
             shutil.copy2(raw, dest)
             lines += [
@@ -209,6 +214,23 @@ def main() -> None:
     out_md = ROOT / "uploads/local-user" / project_id / "x-thread.md"
     out_md.write_text("\n".join(lines))
     print(f"\nThread: {out_md}\nClips:  {OUT}  ({clip_n} clips)")
+    return out_md
+
+
+def _source_path_for(project_id: str) -> Path:
+    """Resolve a project's source video path from its DB record."""
+    conn = sqlite3.connect(str(DB))
+    row = conn.execute(
+        "SELECT source_storage_path FROM projects WHERE id = ?", [project_id]
+    ).fetchone()
+    if row is None:
+        sys.exit(f"No project {project_id}")
+    return Path(config.UPLOAD_DIR) / row[0]
+
+
+def main() -> None:
+    project_id = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PROJECT
+    generate_thread(project_id, _source_path_for(project_id))
 
 
 if __name__ == "__main__":
