@@ -25,14 +25,20 @@ True word-level timing would need a different ASR path.
 
 ---
 
-## OPEN: Caption renderer not re-verified
+## RESOLVED 2026-05-16: Caption renderer re-verified
 
-The transcriber fix unblocks `captioner.py` (it now receives word timings),
-but a full captioned run has **not** been re-tested since the fix — the
-last delivery used uncaptioned landscape clips. Before relying on burned-in
-captions, verify the `bold_white` style (fontsize 80, center MarginV 600)
-wraps within 1080px and sits in the lower-middle third; add a vertical
-safe-zone if it overflows.
+The transcriber fix unblocked `captioner.py`. Re-captioned two clips from
+project `3d0a15ff` with the `bold_white` style using the fixed transcript
+(`worker/verify_captioner.py`, zero Venice cost — cut + reframe + caption
+are all local ffmpeg). Burned-in captions render correctly: 4 words per
+phrase, active-word highlight, lower-middle third, within the 1080px frame,
+no overflow, no wall of text. No font-size or safe-zone change needed.
+
+NOTE: the clips already on disk in `uploads/.../3d0a15ff/clips/`
+(`clip-N-final.mp4`) were rendered **before** the transcript fix and still
+show the wall-of-text bug. Re-run the project (or re-caption from the saved
+transcript + cut times) to refresh them. The verified samples are in
+`uploads/.../3d0a15ff/clips-verify/`.
 
 ---
 

@@ -1,15 +1,46 @@
 #!/bin/bash
-# ClipEngine — start all services with one command
+# ClipEngine — manual/ad-hoc service runner.
 # Usage: ./dev.sh        (start)
 #        ./dev.sh stop   (stop all)
 #        ./dev.sh logs   (tail all logs)
+#
+# For a durable always-on setup (launchd, auto-restart, survives reboot) use
+# ./scripts/install-services.sh instead. This script is the ad-hoc escape
+# hatch: `start` pauses the launchd services so port 3007 is free, and `stop`
+# hands control back to them.
 
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 LOG_DIR="$ROOT/.logs"
 PID_DIR="$ROOT/.pids"
+LA="$HOME/Library/LaunchAgents"
+DOMAIN="gui/$(id -u)"
 
 mkdir -p "$LOG_DIR" "$PID_DIR"
+
+# Stop launchd-managed services (if loaded) so they don't hold port 3007.
+launchd_down() {
+  for svc in web worker; do
+    label="com.clipengine.$svc"
+    if launchctl print "$DOMAIN/$label" >/dev/null 2>&1; then
+      launchctl bootout "$DOMAIN/$label" 2>/dev/null \
+        && echo "  Paused launchd service $label"
+    fi
+  done
+}
+
+# Re-load launchd-managed services (if their plists are installed).
+launchd_up() {
+  for svc in web worker; do
+    label="com.clipengine.$svc"
+    plist="$LA/$label.plist"
+    [ -f "$plist" ] || continue
+    if ! launchctl print "$DOMAIN/$label" >/dev/null 2>&1; then
+      launchctl bootstrap "$DOMAIN" "$plist" 2>/dev/null \
+        && echo "  Resumed launchd service $label"
+    fi
+  done
+}
 
 stop_all() {
   echo "Stopping ClipEngine..."
@@ -30,7 +61,8 @@ show_logs() {
 }
 
 start_all() {
-  # Kill any existing instances first
+  # Free port 3007 from launchd, then kill any existing dev.sh instances.
+  launchd_down
   stop_all 2>/dev/null || true
 
   echo "Starting ClipEngine..."
@@ -55,7 +87,7 @@ start_all() {
 }
 
 case "${1:-start}" in
-  stop)  stop_all ;;
+  stop)  stop_all; launchd_up ;;
   logs)  show_logs ;;
   start) start_all ;;
   *)     echo "Usage: ./dev.sh [start|stop|logs]" ;;

@@ -119,6 +119,23 @@ export interface ClipWithUrl extends Clip {
   thumbnail_url: string | null;
 }
 
+// ---- X thread (parsed from worker-generated x-thread.md) ----
+
+export interface ThreadPost {
+  number: number | null;
+  label: string | null;
+  body: string;
+  charCount: number | null;
+  over: boolean;
+  clip: { src: string; timespan: string } | null;
+}
+
+export interface ThreadData {
+  title: string;
+  generated: string | null;
+  posts: ThreadPost[];
+}
+
 // ---- Processing pipeline types (used by worker, defined here for reference) ----
 
 export interface CandidateClip {

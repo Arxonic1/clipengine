@@ -4,12 +4,13 @@ import { useEffect, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ProcessingStatus } from "@/components/processing-status";
 import { ClipCard } from "@/components/clip-card";
+import { ThreadView } from "@/components/thread-view";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { STATUS_POLL_INTERVAL_MS } from "@/lib/constants";
 import { humanizeError } from "@/lib/errors";
-import type { Project, ClipWithUrl } from "@/lib/types";
+import type { Project, ClipWithUrl, ThreadData } from "@/lib/types";
 import { PROJECT_STATUS_LABELS } from "@/lib/types";
 import { RefreshCw, Trash2, ArrowLeft, Download } from "lucide-react";
 import Link from "next/link";
@@ -19,6 +20,7 @@ export default function ProjectDetailPage() {
   const router = useRouter();
   const [project, setProject] = useState<Project | null>(null);
   const [clips, setClips] = useState<ClipWithUrl[]>([]);
+  const [thread, setThread] = useState<ThreadData | null>(null);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -42,6 +44,14 @@ export default function ProjectDetailPage() {
     }
   }, [id]);
 
+  const fetchThread = useCallback(async () => {
+    const res = await fetch(`/api/projects/${id}/thread`);
+    if (res.ok) {
+      const data = await res.json();
+      setThread(data.thread);
+    }
+  }, [id]);
+
   useEffect(() => {
     let interval: ReturnType<typeof setInterval>;
 
@@ -55,18 +65,20 @@ export default function ProjectDetailPage() {
           if (updated?.status === "completed") {
             clearInterval(interval);
             await fetchClips();
+            await fetchThread();
           } else if (updated?.status === "failed") {
             clearInterval(interval);
           }
         }, STATUS_POLL_INTERVAL_MS);
       } else if (proj?.status === "completed") {
         await fetchClips();
+        await fetchThread();
       }
     }
 
     init();
     return () => clearInterval(interval);
-  }, [fetchProject, fetchClips]);
+  }, [fetchProject, fetchClips, fetchThread]);
 
   async function handleRetry() {
     setRetrying(true);
@@ -238,6 +250,11 @@ export default function ProjectDetailPage() {
           No clips were generated for this video. The AI couldn&apos;t find
           strong standalone moments.
         </p>
+      )}
+
+      {/* Generated X thread */}
+      {project.status === "completed" && thread && thread.posts.length > 0 && (
+        <ThreadView thread={thread} />
       )}
     </div>
   );
