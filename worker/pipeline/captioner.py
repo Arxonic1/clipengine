@@ -143,8 +143,10 @@ def _collect_words_for_clip(
                 w_end = w_start + 0.15
                 word = {**word, "end": w_end}
 
-            # Check if word overlaps with clip range (with margin)
-            if w_start >= clip_start - 0.5 and w_end <= clip_end + 0.5:
+            # Check if word overlaps with clip range (with margin).
+            # Overlap test, not containment: a word starting inside the clip
+            # but ending slightly past it must still be kept.
+            if w_end >= clip_start - 0.5 and w_start <= clip_end + 0.5:
                 words.append(word)
 
     return words
