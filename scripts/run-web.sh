@@ -6,4 +6,4 @@
 set -e
 export PATH="/opt/homebrew/bin:$PATH"
 cd /Users/daniel./Projects/clipengine/apps/web
-exec ./node_modules/.bin/next dev --port 3007
+exec ./node_modules/.bin/next dev --port 3007 --hostname 127.0.0.1
